@@ -409,8 +409,13 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
 
        if (apophis_spin_period > 0.) then
           ierr_spin = 0
-          call resolve_apophis_spin_axis(i_apophis_first,i_apophis_last,xyzmh_ptmass,vxyz_ptmass,&
-               torque_align_deg,apophis_spin_axis,spin_axis_resolved,ierr_spin,i_earth=iearth)
+          if (use_dem_as_sinks) then
+             call resolve_apophis_spin_axis(i_apophis_first,i_apophis_last,xyzmh_ptmass,vxyz_ptmass,&
+                  torque_align_deg,apophis_spin_axis,spin_axis_resolved,ierr_spin,i_earth=iearth)
+          else
+             call resolve_apophis_spin_axis_particles(npart,xyzh,vxyzu,nptmass,xyzmh_ptmass,vxyz_ptmass,&
+                  torque_align_deg,apophis_spin_axis,spin_axis_resolved,ierr_spin,i_earth=iearth)
+          endif
           if (ierr_spin == 0) then
              call set_apophis_spin(id,apophis_spin_period,spin_axis_resolved,m_apophis,r_apophis,&
                                    use_dem_as_sinks,n_apophis_part,i_apophis_first,i_apophis_last,&
@@ -672,8 +677,6 @@ end subroutine resolve_apophis_spin_axis
 subroutine compute_apophis_torque_align_spin_axis(i_start,i_end,xyzmh_ptmass,vxyz_ptmass,&
                                                    torque_align_deg,nx,ny,nz,ierr,i_earth,&
                                                    spin_axis_fallback)
- use physcon, only:pi
- use vectorutils, only:mag,unitvec
  integer, intent(in)  :: i_start,i_end
  real,    intent(in)  :: xyzmh_ptmass(:,:),vxyz_ptmass(:,:)
  real,    intent(in)  :: torque_align_deg
@@ -683,10 +686,6 @@ subroutine compute_apophis_torque_align_spin_axis(i_start,i_end,xyzmh_ptmass,vxy
  real,    intent(in), optional :: spin_axis_fallback(3)
  integer :: i,n,ie
  real    :: rcm(3),v_spin(3)
- real    :: rrel(3),vrel(3),hvec(3),rhat(3),hnorm,hn(3)
- real    :: theta,ct,st,kdotv
- logical :: ok
- real    :: fallback(3)
 
  ierr = 0
  nx = 0.; ny = 0.; nz = 1.
@@ -695,7 +694,6 @@ subroutine compute_apophis_torque_align_spin_axis(i_start,i_end,xyzmh_ptmass,vxy
     ierr = 1
     return
  endif
- ok = .false.
 
  if (.not.present(i_earth)) then
     print "(a)",' ERROR: apophis_spin_torque_align_deg requires Earth sink index'
@@ -716,8 +714,33 @@ subroutine compute_apophis_torque_align_spin_axis(i_start,i_end,xyzmh_ptmass,vxy
  enddo
  rcm = rcm / real(n)
  v_spin = v_spin / real(n)
- rrel = rcm - xyzmh_ptmass(1:3,ie)
- vrel = v_spin - vxyz_ptmass(1:3,ie)
+ call spin_axis_from_earth_frame(rcm,v_spin,xyzmh_ptmass(1:3,ie),vxyz_ptmass(1:3,ie),&
+                                 torque_align_deg,nx,ny,nz,ierr,spin_axis_fallback)
+
+end subroutine compute_apophis_torque_align_spin_axis
+
+!----------------------------------------------------------------
+!+
+!  spin axis from Apophis CoM state relative to Earth: rotate the
+!  Earth-Apophis orbit normal h_hat about r_hat by torque_align_deg
+!+
+!----------------------------------------------------------------
+subroutine spin_axis_from_earth_frame(rcm,vcm,xearth,vearth,torque_align_deg,nx,ny,nz,ierr,&
+                                      spin_axis_fallback)
+ use physcon,     only:pi
+ use vectorutils, only:mag,unitvec
+ real,    intent(in)  :: rcm(3),vcm(3),xearth(3),vearth(3),torque_align_deg
+ real,    intent(out) :: nx,ny,nz
+ integer, intent(out) :: ierr
+ real,    intent(in), optional :: spin_axis_fallback(3)
+ real    :: rrel(3),vrel(3),hvec(3),rhat(3),hn(3),hnorm,theta,ct,st,kdotv,fallback(3)
+ logical :: ok
+
+ ierr = 0
+ nx = 0.; ny = 0.; nz = 1.
+ ok = .false.
+ rrel = rcm - xearth
+ vrel = vcm - vearth
  hvec = (/ rrel(2)*vrel(3) - rrel(3)*vrel(2), &
            rrel(3)*vrel(1) - rrel(1)*vrel(3), &
            rrel(1)*vrel(2) - rrel(2)*vrel(1) /)
@@ -744,23 +767,59 @@ subroutine compute_apophis_torque_align_spin_axis(i_start,i_end,xyzmh_ptmass,vxy
        ok = .true.
     endif
  endif
-
  if (.not.ok) then
+    ierr = 1
     if (present(spin_axis_fallback)) then
        if (mag(spin_axis_fallback) > 0.) then
           fallback = unitvec(spin_axis_fallback)
-          nx = fallback(1)
-          ny = fallback(2)
-          nz = fallback(3)
-       else
-          ierr = 1
+          nx = fallback(1); ny = fallback(2); nz = fallback(3)
+          ierr = 0
        endif
-    else
-       ierr = 1
     endif
  endif
+end subroutine spin_axis_from_earth_frame
 
-end subroutine compute_apophis_torque_align_spin_axis
+!----------------------------------------------------------------
+!+
+!  resolve Apophis spin axis when Apophis is particles (idem or gas):
+!  equal-mass particle CoM state replaces the sink index range
+!+
+!----------------------------------------------------------------
+subroutine resolve_apophis_spin_axis_particles(npart,xyzh,vxyzu,nptmass,xyzmh_ptmass,vxyz_ptmass,&
+                                               torque_align_deg,spin_axis_in,spin_axis_out,ierr,i_earth)
+ use vectorutils, only:mag,unitvec
+ integer, intent(in)  :: npart,nptmass
+ real,    intent(in)  :: xyzh(:,:),vxyzu(:,:),xyzmh_ptmass(:,:),vxyz_ptmass(:,:)
+ real,    intent(in)  :: torque_align_deg,spin_axis_in(3)
+ real,    intent(out) :: spin_axis_out(3)
+ integer, intent(out) :: ierr
+ integer, intent(in), optional :: i_earth
+ real :: rcm(3),vcm(3),nx,ny,nz
+
+ ierr = 0
+ if (torque_align_deg < 0.) then
+    if (mag(spin_axis_in) <= 0.) then
+       ierr = 1
+    else
+       spin_axis_out = unitvec(spin_axis_in)
+    endif
+    return
+ endif
+ if (npart < 1 .or. .not.present(i_earth)) then
+    ierr = 1
+    return
+ endif
+ if (i_earth < 1 .or. i_earth > nptmass) then
+    ierr = 1
+    return
+ endif
+ rcm = sum(xyzh(1:3,1:npart),dim=2) / real(npart)
+ vcm = sum(vxyzu(1:3,1:npart),dim=2) / real(npart)
+ call spin_axis_from_earth_frame(rcm,vcm,xyzmh_ptmass(1:3,i_earth),vxyz_ptmass(1:3,i_earth),&
+                                 torque_align_deg,nx,ny,nz,ierr,spin_axis_in)
+ if (ierr /= 0) return
+ spin_axis_out = (/nx,ny,nz/)
+end subroutine resolve_apophis_spin_axis_particles
 
 !----------------------------------------------------------------
 !+
