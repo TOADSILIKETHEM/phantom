@@ -48,14 +48,16 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
  use part,           only:dustgasprop,Vrel_disp,dvdx,Bxyz,set_boundaries_to_active,&
                           nptmass,xyzmh_ptmass,sinks_have_heating,dust_temp,VrelVf,fxyz_drag
  use timestep_ind,   only:nbinmax
- use timestep,       only:dtmax,dtcourant,dtforce,dtrad
+ use timestep,       only:dtmax,dtcourant,dtforce,dtrad,dtdem
  use forcing,        only:forceit
  use growth,           only:get_growth_rate
  use porosity,         only:get_disruption,get_probastick
  use ptmass_radiation, only:get_dust_temperature
  use timing,         only:get_timings
  use forces,         only:force
- use part,           only:mhd,gradh,alphaind,igas,iradxi,ifluxx,ifluxy,ifluxz,ithick
+ use part,           only:mhd,gradh,alphaind,igas,iradxi,ifluxx,ifluxy,ifluxz,ithick,&
+                          idem,npartoftype,massoftype
+ use dem,            only:get_dem_dt
  use derivutils,     only:do_timing
  use cons2prim,      only:cons2primall,cons2prim_everything
  use metric_tools,   only:init_metric
@@ -131,7 +133,7 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
 ! calculate density by direct summation
 !
 
- if (icall==1) then
+ if (icall==1 .and. npartoftype(idem) == 0) then
     call densityiterate(1,npart,nactive,xyzh,vxyzu,divcurlv,divcurlB,Bevol,&
                         stressmax,fxyzu,fext,alphaind,gradh,rad,radprop,dvdx,apr_level)
     if (.not. fast_divcurlB) then
@@ -156,10 +158,12 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
     call do_timing('HII_region',tlast,tcpulast)
  endif
 
- if (gr) then
-    call cons2primall(npart,xyzh,metrics,pxyzu,vxyzu,dens,eos_vars)
- else
-    call cons2prim_everything(npart,xyzh,vxyzu,dvdx,rad,eos_vars,radprop,Bevol,Bxyz,dustevol,dustfrac,alphaind)
+ if (npartoftype(idem) == 0) then
+    if (gr) then
+       call cons2primall(npart,xyzh,metrics,pxyzu,vxyzu,dens,eos_vars)
+    else
+       call cons2prim_everything(npart,xyzh,vxyzu,dvdx,rad,eos_vars,radprop,Bevol,Bxyz,dustevol,dustfrac,alphaind)
+    endif
  endif
  call do_timing('cons2prim',tlast,tcpulast)
 
@@ -225,6 +229,15 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
     dtnew = dtmax/2.**nbinmax  ! minimum timestep over all particles
  else
     dtnew = min(dtforce,dtcourant,dtrad,dtmax)
+ endif
+!
+! DEM contact springs are stiff and impose their own timestep, which the
+! SPH Courant/force conditions know nothing about. Applied here so it
+! covers both the individual- and global-timestep branches above.
+!
+ if (npartoftype(idem) > 0) then
+    dtdem = get_dem_dt(massoftype(idem))
+    dtnew = min(dtnew,dtdem)
  endif
 
  call do_timing('total',t1,tcpu1,lunit=iprint)
