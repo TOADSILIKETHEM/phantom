@@ -148,6 +148,15 @@ subroutine derivs(icall,npart,nactive,xyzh,vxyzu,fxyzu,fext,divcurlv,divcurlB,&
     call do_timing('dens',tlast,tcpulast)
  endif
 !
+! DEM grains skip densityiterate (h is fixed at the grain radius), so write the
+! grad-h terms it would have set: Omega = 1 and no softening-gradient term.
+! Left unset, gradh(2) is uninitialised and softened gravity between grains is NaN.
+!
+ if (icall==1 .and. npartoftype(idem) > 0 .and. size(gradh,2) >= npart) then
+    gradh(1,1:npart) = 1.
+    if (size(gradh,1) > 1) gradh(2,1:npart) = 0.
+ endif
+!
 !-- update ionising state of the particle if HII regions are used in cluster formation simulations
 !
  if (iH2R >0) then
