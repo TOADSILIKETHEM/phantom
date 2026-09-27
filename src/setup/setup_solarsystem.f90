@@ -71,6 +71,7 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
  use timestep,      only:tmax,dtmax
  use damping,     only:idamp,tdyn_s
  use readwrite_dumps, only:read_dump
+ use checkconserved, only:get_conserv
  use io,          only:idisk1,iprint,nprocs
  use centreofmass,  only:reset_centreofmass
  use setsolarsystem,only:set_minor_planets,add_sun_and_planets,add_body
@@ -168,6 +169,10 @@ subroutine setpart(id,npart,npartoftype,xyzh,massoftype,vxyzu,polyk,gamma,hfact,
     call read_dump(trim(packing_file),tfile,hfactfile,idisk1,iprint,id,nprocs,ierr_body)
     if (ierr_body /= 0) call fatal('setup_solarsystem',&
        'could not read packing_file '//trim(packing_file))
+    ! read_dump also restores the body dump's conservation reference values
+    ! (get_conserv=-1, angtot_in/etot_in/mtot_in of the body alone); reset so
+    ! phantom takes them from the full system at t=0
+    get_conserv = 1.0
     npart_body = npart
     if (npart_body < 2) call fatal('setup_solarsystem','packing_file contains no particles')
     if (abs(udist-udist_want) > 1.e-10*udist_want .or. &
