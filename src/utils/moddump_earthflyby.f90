@@ -97,8 +97,10 @@ subroutine modify_dump(npart,npartoftype,massoftype,xyzh,vxyzu)
  ntmp = 0
  xyzmh_tmp = 0.
  vxyz_tmp  = 0.
+ ! set_binary ignores f unless posang_ascnode, arg_peri and incl are all present too
  call set_binary(m1,m2,semia,ecc,0.,earthr/udist, &
-                 xyzmh_tmp,vxyz_tmp,ntmp,ierr,f=f,verbose=(id==master))
+                 xyzmh_tmp,vxyz_tmp,ntmp,ierr,posang_ascnode=0.,arg_peri=0.,incl=0., &
+                 f=f,verbose=(id==master))
  if (ierr /= 0) call fatal('moddump_earthflyby','set_binary failed',var='ierr',ival=ierr)
 
  x1 = xyzmh_tmp(1:3,1); v1 = vxyz_tmp(1:3,1)
