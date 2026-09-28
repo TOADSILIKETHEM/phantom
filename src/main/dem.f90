@@ -105,8 +105,12 @@ subroutine get_ssdem_force(Rsinki,Rsinkj,mi,mj,ddr,dx,dy,dz,fx,fy,fz,veli,velj,w
 
  ! Eqn (15) from Schwartz+2012
  reduced_mass = mj *  mi / (mj + mi)
- log_epsilon_n_dem = log(epsilon_n_dem)
- cn = -2.0 * sqrt(reduced_mass * kn) * log_epsilon_n_dem / sqrt(pi**2 + log_epsilon_n_dem**2)
+ if (epsilon_n_dem > 0.) then
+    log_epsilon_n_dem = log(epsilon_n_dem)
+    cn = -2.0 * sqrt(reduced_mass * kn) * log_epsilon_n_dem / sqrt(pi**2 + log_epsilon_n_dem**2)
+ else
+    cn = 2.0 * sqrt(reduced_mass * kn)  ! epsilon -> 0 limit (critical damping); log(0) would give NaN
+ endif
  ct = 0.
  !print*,' cn = ',cn
 
