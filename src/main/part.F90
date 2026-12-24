@@ -65,6 +65,50 @@ module part
  integer(kind=8), allocatable :: iorig(:)
  integer(kind=8), allocatable :: iseed_sink(:)
 !
+!--DEM clump membership: grains sharing a nonzero ID are bonded into one
+!  boulder, 0 = free grain (dust). See dem.f90 and moddump_clumps.
+!
+ integer, allocatable :: iclump(:)
+!
+!--DEM grain spin (angular velocity), its prediction to the end of the
+!  step for the contact force, and its rate of change (torque / moment of
+!  inertia). Advanced alongside vxyzu, vpred and fxyzu in step_leapfrog.
+!
+ real, allocatable :: wdem(:,:)
+ real, allocatable :: wdempred(:,:)
+ real, allocatable :: dwdem(:,:)
+ character(len=*), parameter :: wdem_label(3) = (/'wdemx','wdemy','wdemz'/)
+!
+!--DEM contact history for tangential friction: for each grain, up to
+!  maxcontact touching partners (by iorig, 0 = empty slot) and the
+!  tangential spring displacement xi of each contact. The committed lists
+!  hold the state at the start of the step; every force evaluation builds
+!  the trial (_new) lists from them, and step_leapfrog commits the trial
+!  lists once the step has converged, so velocity iterations do not
+!  advance xi more than once. Allocated only when friction is on
+!  (allocate_dem_contacts), so runs without it pay no memory.
+!
+ integer, parameter :: maxcontact = 16
+ integer(kind=8), allocatable :: icontact(:,:),icontact_new(:,:)
+ real,            allocatable :: xicontact(:,:,:),xicontact_new(:,:,:)
+!  rolling (1:3) and twisting (4) angular displacement of each contact,
+!  for rolling and twisting resistance; same slots and life cycle as xi
+ real,            allocatable :: rotcontact(:,:,:),rotcontact_new(:,:,:)
+!
+!--DEM boulder (clump) bonds: for each grain, up to maxbond bonded
+!  partners (by iorig, 0 = empty) with the bond's shear displacement
+!  (xibond) and bending (1:3) and twisting (4) angles (rotbond). Bonds are
+!  made once, between grains of the same clump within bond_reach, and a
+!  broken bond is gone for good. Same trial/commit cycle as the contacts.
+!  The partner lists are written to dumps; dem_bonds_formed says they
+!  exist (read from a dump, or made by the first force evaluation).
+!
+ integer, parameter :: maxbond = 16
+ integer(kind=8), allocatable :: ibond(:,:),ibond_new(:,:)
+ real,            allocatable :: xibond(:,:,:),xibond_new(:,:,:)
+ real,            allocatable :: rotbond(:,:,:),rotbond_new(:,:,:)
+ logical :: dem_bonds_formed = .false.
+!
 !--storage of dust properties
 !
  real :: grainsize(maxdusttypes)
@@ -404,7 +448,7 @@ module part
 !--size of the buffer required for transferring particle
 !  information between MPI threads
 !
- integer, parameter :: ipartbufsize = 129
+ integer, parameter :: ipartbufsize = 139
 
  real            :: hfact,Bextx,Bexty,Bextz,tolh
  integer         :: npart
@@ -472,6 +516,10 @@ subroutine allocate_part
  call allocate_array('apr_level',apr_level,maxp_apr)
  call allocate_array('Bxyz', Bxyz, 3, maxmhd)
  call allocate_array('iorig', iorig, maxp)
+ call allocate_array('iclump', iclump, maxp)
+ call allocate_array('wdem', wdem, 3, maxp)
+ call allocate_array('wdempred', wdempred, 3, maxp)
+ call allocate_array('dwdem', dwdem, 3, maxp)
  call allocate_array('iseed_sink', iseed_sink, maxp*merge(1,0,inject_parts))
  call allocate_array('dustprop', dustprop, 2, maxp_growth)
  call allocate_array('dustgasprop', dustgasprop, 4, maxp_growth)
@@ -572,6 +620,22 @@ subroutine deallocate_part
  if (allocated(Bevol))    deallocate(Bevol)
  if (allocated(Bxyz))     deallocate(Bxyz)
  if (allocated(iorig))    deallocate(iorig)
+ if (allocated(iclump))   deallocate(iclump)
+ if (allocated(wdem))     deallocate(wdem)
+ if (allocated(wdempred)) deallocate(wdempred)
+ if (allocated(dwdem))    deallocate(dwdem)
+ if (allocated(icontact))      deallocate(icontact)
+ if (allocated(icontact_new))  deallocate(icontact_new)
+ if (allocated(xicontact))     deallocate(xicontact)
+ if (allocated(xicontact_new)) deallocate(xicontact_new)
+ if (allocated(rotcontact))     deallocate(rotcontact)
+ if (allocated(rotcontact_new)) deallocate(rotcontact_new)
+ if (allocated(ibond))          deallocate(ibond)
+ if (allocated(ibond_new))      deallocate(ibond_new)
+ if (allocated(xibond))         deallocate(xibond)
+ if (allocated(xibond_new))     deallocate(xibond_new)
+ if (allocated(rotbond))        deallocate(rotbond)
+ if (allocated(rotbond_new))    deallocate(rotbond_new)
  if (allocated(iseed_sink))   deallocate(iseed_sink)
  if (allocated(dustprop))     deallocate(dustprop)
  if (allocated(dustgasprop))  deallocate(dustgasprop)
@@ -743,8 +807,60 @@ subroutine init_part
  enddo
 !$omp end parallel do
  norig = maxp
+ iclump(:) = 0
+ wdem(:,:) = 0.
+ wdempred(:,:) = 0.
+ dwdem(:,:) = 0.
 
 end subroutine init_part
+
+!----------------------------------------------------------------
+!+
+!  allocate the DEM contact history, once, when friction is first used
+!+
+!----------------------------------------------------------------
+subroutine allocate_dem_contacts
+ use allocutils, only:allocate_array
+
+ if (allocated(icontact)) return
+ ! allocutils has no 2D integer(kind=8) routine, so the IDs use allocate
+ allocate(icontact(maxcontact,maxp),icontact_new(maxcontact,maxp))
+ call allocate_array('xicontact', xicontact, 3, maxcontact, maxp)
+ call allocate_array('xicontact_new', xicontact_new, 3, maxcontact, maxp)
+ call allocate_array('rotcontact', rotcontact, 4, maxcontact, maxp)
+ call allocate_array('rotcontact_new', rotcontact_new, 4, maxcontact, maxp)
+ icontact = 0
+ icontact_new = 0
+ xicontact = 0.
+ xicontact_new = 0.
+ rotcontact = 0.
+ rotcontact_new = 0.
+
+end subroutine allocate_dem_contacts
+
+!----------------------------------------------------------------
+!+
+!  allocate the DEM bond lists, once, when clump bonds are first used
+!+
+!----------------------------------------------------------------
+subroutine allocate_dem_bonds
+ use allocutils, only:allocate_array
+
+ if (allocated(ibond)) return
+ ! allocutils has no 2D integer(kind=8) routine, so the IDs use allocate
+ allocate(ibond(maxbond,maxp),ibond_new(maxbond,maxp))
+ call allocate_array('xibond', xibond, 3, maxbond, maxp)
+ call allocate_array('xibond_new', xibond_new, 3, maxbond, maxp)
+ call allocate_array('rotbond', rotbond, 4, maxbond, maxp)
+ call allocate_array('rotbond_new', rotbond_new, 4, maxbond, maxp)
+ ibond = 0
+ ibond_new = 0
+ xibond = 0.
+ xibond_new = 0.
+ rotbond = 0.
+ rotbond_new = 0.
+
+end subroutine allocate_dem_bonds
 
 !----------------------------------------------------------------
 !+
@@ -1306,6 +1422,26 @@ subroutine copy_particle(src,dst,new_part)
     iorig(dst) = iorig(src) ! we are moving the particle within the list; maintain ID
  endif
  if (inject_parts) iseed_sink(dst) = iseed_sink(src)
+ iclump(dst) = iclump(src)
+ wdem(:,dst) = wdem(:,src)
+ wdempred(:,dst) = wdempred(:,src)
+ dwdem(:,dst) = dwdem(:,src)
+ if (allocated(icontact)) then
+    icontact(:,dst)        = icontact(:,src)
+    icontact_new(:,dst)    = icontact_new(:,src)
+    xicontact(:,:,dst)     = xicontact(:,:,src)
+    xicontact_new(:,:,dst) = xicontact_new(:,:,src)
+    rotcontact(:,:,dst)     = rotcontact(:,:,src)
+    rotcontact_new(:,:,dst) = rotcontact_new(:,:,src)
+ endif
+ if (allocated(ibond)) then
+    ibond(:,dst)         = ibond(:,src)
+    ibond_new(:,dst)     = ibond_new(:,src)
+    xibond(:,:,dst)      = xibond(:,:,src)
+    xibond_new(:,:,dst)  = xibond_new(:,:,src)
+    rotbond(:,:,dst)     = rotbond(:,:,src)
+    rotbond_new(:,:,dst) = rotbond_new(:,:,src)
+ endif
 
 end subroutine copy_particle
 
@@ -1419,6 +1555,26 @@ subroutine copy_particle_all(src,dst,new_part)
     iorig(dst) = iorig(src) ! we are moving the particle within the list; maintain ID
  endif
  if (inject_parts) iseed_sink(dst) = iseed_sink(src)
+ iclump(dst) = iclump(src)
+ wdem(:,dst) = wdem(:,src)
+ wdempred(:,dst) = wdempred(:,src)
+ dwdem(:,dst) = dwdem(:,src)
+ if (allocated(icontact)) then
+    icontact(:,dst)        = icontact(:,src)
+    icontact_new(:,dst)    = icontact_new(:,src)
+    xicontact(:,:,dst)     = xicontact(:,:,src)
+    xicontact_new(:,:,dst) = xicontact_new(:,:,src)
+    rotcontact(:,:,dst)     = rotcontact(:,:,src)
+    rotcontact_new(:,:,dst) = rotcontact_new(:,:,src)
+ endif
+ if (allocated(ibond)) then
+    ibond(:,dst)         = ibond(:,src)
+    ibond_new(:,dst)     = ibond_new(:,src)
+    xibond(:,:,dst)      = xibond(:,:,src)
+    xibond_new(:,:,dst)  = xibond_new(:,:,src)
+    rotbond(:,:,dst)     = rotbond(:,:,src)
+    rotbond_new(:,:,dst) = rotbond_new(:,:,src)
+ endif
 
 end subroutine copy_particle_all
 
@@ -1740,6 +1896,10 @@ subroutine fill_sendbuf(i,xtemp,nbuf)
     call fill_buffer(xtemp,iorig(i),nbuf)
     if (inject_parts) call fill_buffer(xtemp,iseed_sink(i),nbuf)
     if (use_apr) call fill_buffer(xtemp,apr_level(i),nbuf)
+    call fill_buffer(xtemp,real(iclump(i)),nbuf)
+    call fill_buffer(xtemp,wdem(:,i),nbuf)
+    call fill_buffer(xtemp,wdempred(:,i),nbuf)
+    call fill_buffer(xtemp,dwdem(:,i),nbuf)
  endif
  if (nbuf > ipartbufsize) call fatal('fill_sendbuf','error: send buffer size overflow',var='nbuf',ival=nbuf)
 
@@ -1827,6 +1987,10 @@ subroutine unfill_buffer(ipart,xbuf)
  iorig(ipart)           = nint(unfill_buf(xbuf,j),kind=8)
  if (inject_parts) iseed_sink(ipart) = nint(unfill_buf(xbuf,j),kind=8)
  if (use_apr) apr_level(ipart) = nint(unfill_buf(xbuf,j),kind=kind(apr_level))
+ iclump(ipart)          = nint(unfill_buf(xbuf,j))
+ wdem(:,ipart)          = unfill_buf(xbuf,j,3)
+ wdempred(:,ipart)      = unfill_buf(xbuf,j,3)
+ dwdem(:,ipart)         = unfill_buf(xbuf,j,3)
 
 !--just to be on the safe side, set other things to zero
  if (mhd) then
