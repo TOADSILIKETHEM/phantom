@@ -3,6 +3,8 @@ Phantom
 
 > The Phantom Smoothed Particle Hydrodynamics code
 
+Honours Apophis DEM users: see [extension, build instructions, and provenance](HONOURS.md).
+
 About
 -----
 

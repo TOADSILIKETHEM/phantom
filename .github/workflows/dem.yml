@@ -1,0 +1,39 @@
+name: Honours DEM build
+
+on:
+  push:
+    branches: [honours-dem, DEMsync-mia]
+  pull_request:
+    branches: [honours-dem, DEMsync-mia]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  honours-dem-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SYSTEM: gfortran
+      SETUP: solarsystem
+      MAXPTMASS: "3000"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Compile main executable and setup serially
+        run: |
+          gfortran --version
+          make
+          make setup
+          test -x bin/phantom
+          test -x bin/phantomsetup
+      - name: Compile DEM analysis and dump utilities
+        run: |
+          make analysis ANALYSIS=analysis_demshape.f90
+          test -x bin/phantomanalysis
+          make moddump MODFILE="set_shape.f90 moddump_earthflyby.f90"
+          test -x bin/phantommoddump
+          make moddump MODFILE="moddump_clumps.f90"
+          test -x bin/phantommoddump
+          make moddump
+          test -x bin/phantommoddump
